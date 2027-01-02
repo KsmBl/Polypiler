@@ -53,6 +53,10 @@ internal sealed class GoApartLists {
   /// <param name="function">The name of the function.</param>
   public IReadOnlyList<IrExpr>? Calls(string function) => this._known.Contains(function) ? [.. this._calls[function].Select(call => call.Node)] : null;
 
+  /// <summary>Whether a loop goes over a collection its own expression makes (#4899): nothing but the loop holds it, so nothing in the body changes it.</summary>
+  /// <param name="loop">The loop.</param>
+  public bool GoesOverItsOwn(IrForEachCollection loop) => GoPrivateLists.IsMade(loop.Collection, this._makers);
+
   /// <summary>The changes in the body of a loop, by its own statements, of collections it does not go over.</summary>
   /// <param name="loop">A loop of the module.</param>
   public HashSet<IrExpr> Beside(IrForEachCollection loop) {
@@ -168,5 +172,16 @@ internal sealed class GoApartLists {
 
   /// <summary>Whether a method is called by its name alone, and by nobody who holds the object: Go exports a public one.</summary>
   private static bool IsOwn(IrMethod method) => method is { IsVirtual: false, Kind: IrMethodKind.Method, Implements.Count: 0 } && !GoEmitter.IsExported(method.Name, method.Visibility);
+
+  /// <summary>
+  /// Whether a loop goes over a collection nothing but a variable of its own function reaches, and no step of it changes
+  /// that one (#4924): the variable only ever gets collections made on the spot, no closure captures it, and every use of it
+  /// is an operation on the collection or a loop over it. So no function value, no override and no other function has it.
+  /// </summary>
+  /// <param name="loop">A loop of the module.</param>
+  public bool IsOutOfReach(IrForEachCollection loop)
+    => loop.Collection is IrLocalRef { Local: var walked } && this._loops[loop] is var function && this._variables[function.Name].Made.Contains(walked)
+      && GoPrivateLists.Uses(function.Body, walked) == GoProvenNull.Statements(function.Body).OfType<IrForEachCollection>().Count(other => other.Collection is IrLocalRef { Local: var held } && held == walked)
+      && !Operations(loop.Body, local => local == walked).Any(operation => IrCollections.Mutates(((IrCollection)operation).Op));
 
 }

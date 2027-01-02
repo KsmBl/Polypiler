@@ -141,10 +141,11 @@ public static partial class CppEmitter {
       if (unary.Op is IrUnaryOp.Negate or IrUnaryOp.BitNot && unary.Type.Integral.IsInteger)
         return this.EmitIntegerUnary(unary);
 
+      if (unary.Op == IrUnaryOp.LogicalNot)
+        return this.EmitNot(unary.Operand);
+
       var operand = this.EmitExpr(unary.Operand);
       switch (unary.Op) {
-        case IrUnaryOp.LogicalNot:
-          return CppText.Not(operand);
         case IrUnaryOp.BitNot:
           return $"(~{operand})";
         case IrUnaryOp.Negate:
@@ -153,6 +154,21 @@ public static partial class CppEmitter {
           this.UseHelper(CppHelpers.CheckedNeg);
           return $"{CppHelpers.CheckedNeg}<{this.CppType(unary.Type, inHeader: false)}>({CppText.Alone(operand)})";
       }
+    }
+
+    /// <summary>
+    /// The negation of a condition: of a comparison the opposite one (#4879), <c>a &gt;= b</c> for <c>!(a &lt; b)</c>. Floats are
+    /// neither below nor above a NaN, and a union may hold what has no <c>!=</c>.
+    /// </summary>
+    private string EmitNot(IrExpr condition) {
+      var text = this.EmitExpr(condition);
+      var hasOpposite = condition switch {
+        IrBinary { Op: IrBinaryOp.Equal or IrBinaryOp.NotEqual, Left.Type: var type } => type.UnionType is null,
+        IrBinary { Op: >= IrBinaryOp.Less and <= IrBinaryOp.GreaterOrEqual, Left.Type: var type } => type.IsInteger || type.IsBigInt,
+        IrIntrinsic { Op: IrIntrinsicOp.StrEquals } or IrReferenceEquals => true,
+        _ => false
+      };
+      return (hasOpposite ? CppText.Opposite(text) : null) ?? CppText.Not(text);
     }
 
     private string EmitBinary(IrBinary binary) {
@@ -313,6 +329,9 @@ public static partial class CppEmitter {
     private string EmitConvert(IrConvert convert) {
       if (convert.Type.IsBigInt || convert.Operand.Type.IsBigInt)
         return this.EmitBigConvert(convert);
+      // The table has the type already (#4832).
+      if (this._elements.OfElement(this.FunctionName, convert.Operand) == convert.Type)
+        return this.EmitExpr(convert.Operand);
       // An integer of 32 bits is a double without a change: the literal says it.
       if (convert is { Type: var real, Operand: IrConst { Type: { IsInteger: true, IsEnum: false, Bits: <= 32 }, Value: var given } } && real == IrType.F64)
         return this.EmitExpr(new IrConst(real, IrOperators.Bits(real, given)));

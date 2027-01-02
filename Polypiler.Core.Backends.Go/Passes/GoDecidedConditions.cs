@@ -9,7 +9,8 @@ namespace Polypiler.Core.Backends.Go.Passes;
 /// <summary>
 /// The part of O0005 the Go backend runs over every function (#3113): a condition that is a constant
 /// truth value - what a frontend gives for a test the types decide, <c>if (!this.buffer)</c> of a buffer that is
-/// always there - is not tested, and what it switches off is left out, as is what stands behind a throw or a jump. It runs in front of the
+/// always there - is not tested, and what it switches off is left out, as is what stands behind a throw or a jump. A
+/// <c>try</c> with a jump alone in it is that jump (#4819). It runs in front of the
 /// legalization and once more in front of the writer, whose analyses see only what is left: Go refuses a variable nothing reads.
 /// </summary>
 public static partial class GoDecidedConditions {
@@ -49,13 +50,30 @@ public static partial class GoDecidedConditions {
   private static bool Leaves(IReadOnlyList<IrStmt> statements) => statements.Count > 0 && statements[^1] switch {
     IrReturn or IrYieldBreak or IrThrow or IrRethrow or IrBreak or IrContinue => true,
     IrBlock block => Leaves(block.Statements),
+    // A jump that is all there is in a try, which nothing in it can keep from leaving (#4819).
+    IrTry { Body.Statements: [var only] } => IsJump(only),
     IrIf { Else: { } otherwise } conditional => Leaves(conditional.Then.Statements) && Leaves(otherwise.Statements),
     _ => false
   };
 
+  /// <summary>Whether a statement is a jump nothing can fail in. One in a try of its own is that jump already, unless a finally on the way could fail.</summary>
+  private static bool IsJump(IrStmt statement) => statement is IrReturn { Value: null } or IrYieldBreak or IrBreak or IrContinue;
+
   /// <summary>Whether a statement yields a value of the iterator around it.</summary>
   private static bool Yields(IrStmt statement)
     => statement is IrYield or IrYieldBreak or IrYieldFrom || (statement is IrBlock block ? block.Statements : IrTree.Blocks(statement).SelectMany(inner => inner.Statements)).Any(Yields);
+
+  /// <summary>Whether a <c>continue</c> of the body, outside its inner loops, continues the loop.</summary>
+  internal static bool Continues(IrBlock body) {
+    bool Walk(IrStmt statement) => statement switch {
+      IrContinue => true,
+      IrWhile or IrDoWhile or IrFor or IrForEachCollection or IrForEachSequence => false,
+      IrBlock block => block.Statements.Any(Walk),
+      _ => IrTree.Blocks(statement).Any(Walk)
+    };
+
+    return body.Statements.Any(Walk);
+  }
 
   /// <summary>One function, or the initializer of a global.</summary>
   /// <param name="parameters">The parameters of the function.</param>
@@ -113,11 +131,17 @@ public static partial class GoDecidedConditions {
           return (condition.Value != 0 ? conditional.Then : conditional.Else) is { } taken ? this.Spliced(this.Block(taken)) : [];
         case IrWhile or IrFor when written[0] is IrConst { Value: 0 }:
           return [];
+        // do { ...; break; } while (c): nothing reaches the test (#4925).
+        case IrDoWhile { Body: var body } when written[0] is not IrConst { Value: not 0 } && Leaves(body.Statements) && !Continues(body):
+          written = [_true];
+          break;
       }
 
       var blocks = IrTree.Blocks(statement);
       var bodies = blocks.Select(this.Block).ToList();
-      return [Same(written, expressions) && Same(bodies, blocks) ? statement : IrTree.With(statement, written, bodies)];
+      var rebuilt = Same(written, expressions) && Same(bodies, blocks) ? statement : IrTree.With(statement, written, bodies);
+      // Nothing in it can fail, so no handler runs; one that yields still makes its function an iterator.
+      return rebuilt is IrTry { Finally: null, Body.Statements: [var only] } guarded && IsJump(only) && !guarded.Catches.SelectMany(handler => handler.Body.Statements).Any(Yields) ? [only] : [rebuilt];
     }
 
     /// <summary>The statements of the branch taken: in the block around it, unless a variable it declares has a namesake in the function.</summary>

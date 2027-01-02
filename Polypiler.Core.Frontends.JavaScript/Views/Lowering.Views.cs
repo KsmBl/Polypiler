@@ -39,11 +39,10 @@ internal sealed partial class Lowering {
     if (method == "fill" && call != this._statement)
       return this.FillValue(call, types.Of(call).Ir);
 
-    // A typed array that may be null is the view of the memory it holds, which traps where it holds none (#3842).
-    var source = this.Expression(member.Object);
-    if (source.Type.IsOptional)
-      source = Spanned(source);
-
+    // A typed array that may be null is the view of the memory it holds, which traps where it holds none, as a method of null throws a
+    // TypeError (#3842, #4792).
+    var held = this.Expression(member.Object);
+    var source = Spanned(held);
     var element = source.Type.Element!;
     // No view is made of arbitrary-precision integers: slice() copies the whole array (#2383), slice with positions copies the
     // part as a list does (#2453), fill of the whole array stores element by element as fill as a value does (#2428, #2485), and the
@@ -69,19 +68,23 @@ internal sealed partial class Lowering {
         if (arguments.Count is not (1 or 2))
           throw this.Unsupported(call, $"set with {arguments.Count} arguments");
 
+        // A method of null throws before its arguments run, so a view that may be null is unwrapped in front of them (#4792).
+        var steps = new List<IrStmt>();
+        view = AsView(this.HeldBefore(source, arguments, steps));
+        if (held.Type.IsOptional)
+          view = this.Once(view, steps);
+
         // An Array whose elements are of the typed array's element type gives them as they are (ECMA-262 §23.2.3.26.1), a list
         // through a copy of them (#2653).
-        var held = new List<IrStmt>();
-        view = AsView(this.HeldBefore(source, arguments, held));
-        var copied = this.Expression(arguments[0]);
+        var copied = Spanned(this.Expression(arguments[0]));
         if (copied.Type is { IsList: true } listed && listed.Element == element)
           copied = ListOp(IrCollectionOp.ListCopyToArray, listed, copied);
         if (copied.Type.Element != element || !(copied.Type.IsSequence || copied.Type.IsMemory))
           throw this.Unsupported(arguments[0], $"set of {types.Of(arguments[0]).Describe()} into {receiver.Describe()}");
 
         IrExpr target = arguments.Count == 1 ? view : new IrIntrinsic(IrIntrinsicOp.Slice, view.Type, [view, Word(this.Position(arguments[1]))]);
-        var set = new IrIntrinsic(IrIntrinsicOp.ViewCopy, IrType.Void, [AsView(copied), target]);
-        return held.Count == 0 ? set : new IrBlockValue(new IrBlock(held), set);
+        var written = new IrIntrinsic(IrIntrinsicOp.ViewCopy, IrType.Void, [AsView(copied), target]);
+        return steps.Count == 0 ? written : new IrBlockValue(new IrBlock(steps), written);
       case "fill":
         if (arguments.Count is < 1 or > 3)
           throw this.Unsupported(call, $"fill with {arguments.Count} arguments");
@@ -297,8 +300,8 @@ internal sealed partial class Lowering {
   /// A position as ECMA-262's <c>ToIntegerOrInfinity</c> makes it: a proven 32-bit integer as it is, any
   /// other number without its fraction as a double, a NaN becoming 0 where it is clamped.
   /// </summary>
-  private IrExpr Position(Node node) {
-    var position = this.Evaluate(node);
+  private IrExpr Position(Node node, bool end = false) {
+    var position = end ? this.End(node) : this.Evaluate(node);
     if (position.Type.IsWord && position.Type.Within(IrType.I32))
       return Convert(position.Expr, IrType.I32);
 
@@ -319,7 +322,7 @@ internal sealed partial class Lowering {
   /// </summary>
   private IrIntrinsic Clamped(CallExpression call, IrExpr view, Node begin, Node? end, List<IrStmt>? into = null) {
     var first = this.Position(begin);
-    var last = end is null ? null : this.Position(end);
+    var last = end is null ? null : this.Position(end, true);
     // A copy of the part reads the array and the positions once, each into a local where it is more than that, in the order
     // JavaScript evaluates them: the array, then the positions (#2480). A view of the part or a fill, which are no value a block
     // computes, still need them repeatable.

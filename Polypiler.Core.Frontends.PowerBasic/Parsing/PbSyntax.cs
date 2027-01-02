@@ -17,10 +17,16 @@ internal sealed record PbTypeRef(string Name, PbExpr? Length, PbAt At) : PbNode(
   /// <summary>Whether the type is a pointer to the type named: <c>AS INTEGER PTR</c>.</summary>
   public bool IsPointer { get; init; }
 
+  /// <summary>The type arguments of pb36's <c>AS Name OF type</c> (#4220), <see langword="null"/> for any other type.</summary>
+  public IReadOnlyList<PbTypeRef>? Arguments { get; init; }
+
   /// <summary>Whether the type is pb36's nullable of the type named: <c>AS INTEGER?</c> (#4208).</summary>
   public bool IsNullable { get; init; }
 
 }
+
+/// <summary>A type parameter of pb36's generic <c>TYPE</c> or procedure (#4220), with its constraint: <c>NUMERIC</c>, <c>ANY</c> or none.</summary>
+internal sealed record PbTypeParameter(string Name, string? Constraint, PbAt At) : PbNode(At);
 
 /// <summary>The bounds of one dimension of an array: <c>upper</c> or <c>lower TO upper</c>.</summary>
 internal sealed record PbBound(PbExpr? Lower, PbExpr Upper);
@@ -84,10 +90,23 @@ internal sealed record PbDefSeg(PbExpr? Segment, PbAt At) : PbStatement(At);
 /// <summary>An equate, <c>%NAME = value</c>.</summary>
 internal sealed record PbEquate(string Name, PbExpr Value, PbAt At) : PbStatement(At);
 
-internal sealed record PbAssign(PbExpr Target, PbExpr Value, PbAt At) : PbStatement(At);
+internal sealed record PbAssign(PbExpr Target, PbExpr Value, PbAt At) : PbStatement(At) {
+
+  /// <summary>The operator of pb36's compound assignment it was written as (<c>+=</c>, #4233), <see langword="null"/> for <c>=</c>.</summary>
+  public string? Compound { get; init; }
+
+}
 
 /// <summary>A call of a <c>SUB</c>: <c>CALL name(args)</c>, <c>name args</c> or <c>name</c>.</summary>
-internal sealed record PbCallStatement(string Name, string Suffix, IReadOnlyList<PbExpr> Arguments, PbAt At) : PbStatement(At);
+internal sealed record PbCallStatement(string Name, string Suffix, IReadOnlyList<PbExpr> Arguments, PbAt At) : PbStatement(At) {
+
+  /// <summary>The type arguments of a call of pb36's generic <c>SUB</c> given explicitly (#4220).</summary>
+  public IReadOnlyList<PbTypeRef>? TypeArguments { get; init; }
+
+}
+
+/// <summary>pb36's call of a <c>TYPE</c> member as a statement, <c>o.M a</c> or <c>o.M(a)</c>: its parentheses are the argument list.</summary>
+internal sealed record PbMemberCall(PbExpr Receiver, string Name, string Suffix, IReadOnlyList<PbExpr> Arguments, PbAt At) : PbStatement(At);
 
 internal sealed record PbIfBranch(PbExpr Condition, IReadOnlyList<PbStatement> Body);
 
@@ -139,6 +158,9 @@ internal sealed record PbResume(PbResumeKind Kind, string? Label, PbAt At) : PbS
 
 /// <summary><c>ERROR n</c>: raises the error of that number.</summary>
 internal sealed record PbRaise(PbExpr Code, PbAt At) : PbStatement(At);
+
+/// <summary>pb36's <c>DEFER statement</c> (#4194): the statement runs when the enclosing block exits, normally or while a fault unwinds.</summary>
+internal sealed record PbDefer(PbStatement Statement, PbAt At) : PbStatement(At);
 
 /// <summary><c>ERRCLEAR</c> as a statement: <c>ERR</c> is 0 again.</summary>
 internal sealed record PbErrClear(PbAt At) : PbStatement(At);
@@ -300,15 +322,54 @@ internal sealed record PbMeta(string Name, string Rest, PbAt At) : PbStatement(A
 internal sealed record PbUnsupported(string Construct, PbAt At) : PbStatement(At);
 
 /// <summary><c>SUB</c>, <c>FUNCTION</c> or <c>DEF FN</c>; it stands where it is written among the statements of the main program.</summary>
-internal sealed record PbProcedure(bool IsFunction, bool IsDefFn, string Name, string Suffix, IReadOnlyList<PbParameter> Parameters, PbTypeRef? Returns, bool IsStatic, IReadOnlyList<PbStatement> Body, PbAt At) : PbStatement(At);
+internal sealed record PbProcedure(bool IsFunction, bool IsDefFn, string Name, string Suffix, IReadOnlyList<PbParameter> Parameters, PbTypeRef? Returns, bool IsStatic, IReadOnlyList<PbStatement> Body, PbAt At) : PbStatement(At) {
+
+  /// <summary>
+  /// The name a pb36 <c>TYPE</c> member has inside its <c>TYPE</c>, which its body names its result by; the procedure
+  /// itself is <c>Type.Member</c>, with the record as its first parameter <c>THIS</c>. <see langword="null"/> for
+  /// a procedure of its own.
+  /// </summary>
+  public string? Member { get; init; }
+
+  /// <summary>The name the body of an instance of a generic procedure (#4220) gives its result, its template's; <see langword="null"/> for any other procedure.</summary>
+  public string? Template { get; init; }
+
+  /// <summary>The type parameters of pb36's generic procedure (#4220), empty for any other.</summary>
+  public IReadOnlyList<PbTypeParameter> TypeParameters { get; init; } = [];
+
+  /// <summary><c>GET</c> or <c>SET</c> for an accessor of a pb36 <c>PROPERTY</c> (#4178), <see langword="null"/> for any other procedure.</summary>
+  public string? Accessor { get; init; }
+
+  /// <summary>The hidden field of the record an accessor's <c>FIELD</c> names, <see langword="null"/> for any other procedure.</summary>
+  public string? Backing { get; init; }
+
+}
+
+/// <summary>pb36's <c>PROPERTY P AS T</c> in a <c>TYPE</c>: both automatic accessors over one hidden field.</summary>
+internal sealed record PbAutoProperty(PbProcedure Get, PbProcedure Set, PbAt At) : PbNode(At);
 
 /// <summary><c>TYPE name … END TYPE</c>.</summary>
 internal sealed record PbTypeDeclaration(string Name, IReadOnlyList<PbVariable> Fields, PbAt At) : PbStatement(At) {
+
+  /// <summary>pb36's <c>SUB</c> and <c>FUNCTION</c> members, lifted to procedures <c>Type.Member</c> that take the record as <c>THIS</c>.</summary>
+  public IReadOnlyList<PbProcedure> Methods { get; init; } = [];
+
+  /// <summary>The type parameters of pb36's generic <c>TYPE</c> (#4220), empty for any other.</summary>
+  public IReadOnlyList<PbTypeParameter> TypeParameters { get; init; } = [];
 
   /// <summary>Whether it is a <c>UNION</c>, whose fields all start at its first byte.</summary>
   public bool IsUnion { get; init; }
 
 }
+
+/// <summary>pb36's <c>TYPE Name AS type</c> (#4242): another name of a type, resolved where it is used.</summary>
+internal sealed record PbTypeAlias(string Name, PbTypeRef Type, PbAt At) : PbStatement(At);
+
+/// <summary>A member of pb36's <c>ENUM</c>, with the value it is set to, <see langword="null"/> for the previous one plus one.</summary>
+internal sealed record PbEnumMember(string Name, PbExpr? Value, PbAt At);
+
+/// <summary>pb36's <c>ENUM Name [AS type] ... END ENUM</c> (#4242): integer constants, and the name an alias of their type.</summary>
+internal sealed record PbEnum(string Name, PbTypeRef? Type, IReadOnlyList<PbEnumMember> Members, PbAt At) : PbStatement(At);
 
 /// <summary><c>DECLARE SUB|FUNCTION …</c>: nothing the lowering needs, the procedure itself is in the source.</summary>
 internal sealed record PbDeclare(string Name, PbAt At) : PbStatement(At);
@@ -331,7 +392,12 @@ internal sealed record PbFloat(double Value, string Suffix, int Digits, PbAt At)
 internal sealed record PbString(string Value, PbAt At) : PbExpr(At);
 
 /// <summary>A name with the suffix it was written with; an equate keeps its <c>%</c>.</summary>
-internal sealed record PbName(string Name, string Suffix, PbAt At) : PbExpr(At);
+internal sealed record PbName(string Name, string Suffix, PbAt At) : PbExpr(At) {
+
+  /// <summary>The type arguments of a call of pb36's generic procedure given explicitly, <c>Max OF LONG (3, 4)</c> (#4220).</summary>
+  public IReadOnlyList<PbTypeRef>? TypeArguments { get; init; }
+
+}
 
 /// <summary><c>name(arguments)</c>: an element of an array or the call of a function, which the lowering tells apart.</summary>
 internal sealed record PbCall(PbExpr Target, IReadOnlyList<PbExpr> Arguments, PbAt At) : PbExpr(At);

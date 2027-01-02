@@ -205,6 +205,7 @@ a source read through a field's cell with the cell's borrow bound first),
 `split_at_mut`,
 a written view whose positions read its array with the positions bound first (`subarray(n, n + 4)`),
 fills and endian access checked before they touch a byte,
+a view kept in a field, a variable or an optional (`Memory<T>`, `ReadOnlyMemory<T>`) as a vector of its own where nothing writes it or its array afterwards,
 pointers as positions in a region known statically (a pinned array or view,
 a `stackalloc`,
 the address of a local,
@@ -232,6 +233,8 @@ other classes as `Rc` of a struct with a `Cell`/`RefCell` per field (array field
 `Option<Rc<T>>` where a nullness analysis finds null possible;
 interfaces and class hierarchies as traits with `Rc<dyn Trait>` values,
 virtual calls,
+a result or a parameter one implementation of a method gives or takes as null an `Option` in the trait and in every implementation,
+overloads of a trait as `add`, `add_2`,
 a method that hands its object on called directly with the caller's own (Simpira's test vectors, #3167),
 `is`/`as`/casts,
 a constructor's argument that may be null elsewhere given as `Some` by a maker whose callers never pass null;
@@ -301,7 +304,10 @@ module state with no atomic form (arrays,
 strings,
 floats) behind a `Mutex` (Rust 1.63,
 `LazyLock` 1.80),
-a table only ever read lent to functions and fields as a copy out of its lock;
+a private table nothing writes or keeps as a plain `static`,
+read without a lock and lent without a copy;
+a table a field keeps that is only read as a copy out of its lock;
+a choice whose value is dropped as an `if`;
 an inherited method that hands its object on (`CreateInstance`) taking the `Rc` of each type;
 module state of objects,
 collections and function values in a `thread_local!` with a public reader (`pub fn algorithms()`),
@@ -352,7 +358,9 @@ one written and given back where every caller takes the result back into the var
 a collection parameter a function changes and gives back as a `Vec<T>` moved in and out;
 a copy of a global array (`slice()`) taken under its lock,
 a list that names a global array and whose rows are only read,
-a field given a choice of one;
+a field given a choice of one,
+a table a function returns whose callers only read it,
+also where the tables are filled by a function only the module's start calls, or one that gives the same when it runs again (#4830);
 variables that hand an array parameter, other array parameters of its type and new arrays back and forth (a merge sort's source and target) as positions in a local list;
 the array a getter gives back from a field or a list element as a copy that nothing writes;
 a field's array taken out (`std::mem::take`) where the field is replaced,
@@ -417,6 +425,9 @@ and a row of one is filled in place (#3160);
 a list copied once at the top of a function counts only what follows,
 its rows of values too (#3166);
 a view of a field whose positions read the field has them bound first (#3170);
+what an operand of a call reads of an array, a list, a map or a view another operand lends to be written is bound first,
+`let length = l.len() as i32; push(&mut l, length)`, in the order the source evaluates it (#3599, #4272);
+a call given a view and the array it is of, one of which it writes, is refused with `PLY1550` (#4844);
 a variable that only names a module-level array the function writes is that global (#3182);
 a map holds objects of the module's classes (#3188).
 An `f64` expression of integers converted to an integer or compared is computed in `i32` or `i64`,

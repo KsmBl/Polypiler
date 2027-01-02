@@ -65,7 +65,8 @@ to claim issues. Once you're on the list, `/claim` works on every `state:ready` 
   `tests/fixtures/golden.changes/<issue>-<slug>.md`, in a commit of its own. Each pull request writes
   its own file, so two never conflict; the single log
   [`tests/fixtures/golden.changes.md`](tests/fixtures/golden.changes.md) holds the changes before
-  #1793 and is frozen - a line added to it does not count.
+  #1793 and is frozen - a line added to it does not count. A golden file that is in main already as the
+  branch has it needs no line: a branch stacked on a pull request that has landed.
 - Licences are checked against [`tooling/licensing/policy.yaml`](tooling/licensing/policy.yaml).
   `polypiler-tooling licenses scan --mode corpus` checks every imported corpus file;
   `licenses scan --mode distribution --root <dir>` checks a tree that ships, where reference-only
@@ -596,8 +597,11 @@ of every attribute argument that breaks this.
 
 ### The support matrix
 
-The tables of the README's support matrix are generated; a pull request never edits them. What a
-language or format supports stands in its own file, `docs/support/<id>.md`:
+What the README says about support is generated between its `<!-- …:start -->` and `<!-- …:end -->`
+marks, and a pull request does not edit it: the status (from `docs/capabilities.json` and the
+summaries of `docs/corpus`), the two tables of the matrix, and the output of the quick start, which
+`polypiler` translates from `tests/fixtures/prototype/Adler32.cs`. What a language or format supports
+stands in its own file, `docs/support/<id>.md`:
 
 - The metadata between the `---` lines gives its row: `name`, `table` (`languages` or `formats`),
   `order`, `dialect`, `reads` and `writes` (`full`, `partial` or `planned`), and the names
@@ -607,7 +611,12 @@ language or format supports stands in its own file, `docs/support/<id>.md`:
 
 A language or profile `polypiler` registers and no file names, and a name it does not register, fail
 `SupportMatrixTests`; `polypiler-tooling report support-matrix --check` says the same. The refresh on
-`main` writes the tables after a landing.
+`main` writes the README after a landing.
+
+Until then the README may claim less than its sources, never more: a state, a count or a mark above
+them is `PLY0061` from `--check`, and fails `ReadmeStatusTests`. A pull request that lowers one of them
+therefore runs `polypiler-tooling report support-matrix` and commits the README with it. The commands
+of the README's quick start run as printed in `infra-docs-readme.feature`.
 
 ## Code style
 

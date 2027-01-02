@@ -166,7 +166,9 @@ public static partial class RustEmitter {
     if (problems.Concat(writer?.Problems ?? []).FirstOrDefault() is { } problem)
       throw new ArgumentException($"The module '{module.Name}' cannot be emitted: {problem.Message}.", nameof(module));
 
-    var result = RustTargetPasses.Pipeline.Run(crate!, profile, passes);
+    // What a call reads of an array, a list or a map it borrows exclusively is read before it (#3599, #4272).
+    crate = crate! with { Module = RustBorrowOrder.Run(crate.Module, profile.Edition) };
+    var result = RustTargetPasses.Pipeline.Run(crate, profile, passes);
     // The shapes clippy warns about are written its way (#2897), and a binding is unread (#2880), only once the passes are
     // done with the tree, whichever of them ran.
     static RsFile Finished(RsFile file) => RustUnusedBindings.Run(RustLintShapes.Run(file));
@@ -327,6 +329,10 @@ public static partial class RustEmitter {
     // O0030 before the floats are legalized: integral float arithmetic as i64 and i32.
     module = IntegralFloatNarrowing.Run(module, IrType.I64, passes);
     var table = capabilities ?? RustCapabilities.Default;
+    // A memory nothing writes, nor the array it is of, is an array of its own (#4920).
+    module = Polypiler.Core.Backends.Rust.Emit.KeptMemories.Run(module);
+    // A view or an exception, `a == null ? throw … : a.AsSpan(1)`, is a guard and the view (#4920).
+    module = Polypiler.Core.Backends.Rust.Emit.ThrownViews.Run(module);
     // An optional of an array, a string, an object or a function value is the Option the reference
     // that may be null already is (#1756); a list's stays an optional of the shared list.
     // An optional of several missing values is its struct of the missing value and the value (#2029).

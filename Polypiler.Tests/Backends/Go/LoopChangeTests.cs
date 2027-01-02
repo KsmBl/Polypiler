@@ -16,7 +16,7 @@ namespace Polypiler.Tests.Backends.Go;
 public sealed class LoopChangeTests {
 
   private static string[] Problems(string members)
-    => [.. GoEmitter.Check(PrototypeFixture.Import("S.cs", $"using System; using System.Collections.Generic; public class N {{ public int V; }} public static class S {{ {members} }}"), GoProfile.Default).Select(problem => problem.ToString())];
+    => [.. GoEmitter.Check(PrototypeFixture.Import("S.cs", $"using System; using System.Collections.Generic; using System.Linq; public class N {{ public int V; }} public static class S {{ {members} }}"), GoProfile.Default).Select(problem => problem.ToString())];
 
   private static string[] InLoop(string body) => Problems($"private static void Grow(List<int> l) {{ l.Add(1); }} private static bool More(List<int> l) {{ l.Add(1); return true; }} public static int F(List<int> l, int n) {{ var s = 0; foreach (var x in l) {{ {body} }} return s + l.Count; }}");
 
@@ -67,6 +67,18 @@ public sealed class LoopChangeTests {
   [TestCase("public static List<int> F(List<int> l, List<int> r) { foreach (var x in l) r.Add(x); return r; }", TestName = "Go own collection: a parameter")]
   [TestCase("public static Dictionary<int, int> F() { var r = new Dictionary<int, int>(); r[1] = 1; foreach (var p in r) r[p.Value + 1] = p.Key; return r; }", TestName = "Go own collection: the map looped over")]
   public void AChangeThatMayBeOfTheCollection_IsRefused(string members) => Assert.That(Problems(members), Has.Some.Contains("PLY2160"));
+
+  // #4899: nothing but the loop holds the collection its head makes.
+  [TestCase("public static List<int> F(List<int> l) { foreach (var x in new List<int>(l)) l.Add(x); return l; }", TestName = "Go copy in the head: of a list")]
+  [TestCase("public static List<int> F(List<int> l) { foreach (var x in l.ToList()) { l.RemoveAt(0); l.Insert(0, x); } return l; }", TestName = "Go copy in the head: by ToList")]
+  [TestCase("private static List<int> M(List<int> l) { var r = new List<int>(l); r.Add(1); return r; } public static List<int> F(List<int> l) { foreach (var x in M(l)) l.Add(x); return l; }", TestName = "Go copy in the head: by a function that makes one")]
+  [TestCase("private static List<int> _k = new List<int>(); private static void Grow() { _k.Add(1); } public static int F() { foreach (var x in new List<int>(_k)) Grow(); return _k.Count; }", TestName = "Go copy in the head: the source changed by a call")]
+  [TestCase("public static Dictionary<int, int> F(Dictionary<int, int> d) { foreach (var k in new List<int>(d.Keys)) d[k + 1] = k; return d; }", TestName = "Go copy in the head: of the keys of a map")]
+  public void ALoopOverACopyItsHeadMakes_MayChangeTheSource(string members) => Assert.That(Problems(members), Is.Empty);
+
+  [TestCase("private static List<int> M(List<int> l) => l; public static List<int> F(List<int> l) { foreach (var x in M(l)) l.Add(x); return l; }", TestName = "Go copy in the head: a function that returns what it is given")]
+  [TestCase("private static List<int> _k = new List<int>(); private static List<int> M(List<int> l) { _k = new List<int>(l); return _k; } public static int F(List<int> l) { foreach (var x in M(l)) _k.Add(x); return _k.Count; }", TestName = "Go copy in the head: a function that keeps the copy")]
+  public void ALoopOverWhatOthersHold_IsRefused(string members) => Assert.That(Problems(members), Has.Some.Contains("PLY2160"));
 
   // #4465: a variable that only ever gets collections made on the spot holds none a parameter or another such variable does.
   private const string Cut = "if (part.Count == k) { all.Add(part); part = new List<int>(); } part.Add(x);";
@@ -239,6 +251,27 @@ public sealed class LoopChangeTests {
     Assert.That(Problems(head + "break; } return d.Count; }"), Is.Empty);
     Assert.That(Problems(head + "} return d.Count; }"), Has.One.Items.And.All.Contain("PLY2160").And.All.Contain("may insert"));
   }
+
+  // #4924: no function value reaches a collection the function keeps to itself, whoever wrote it.
+  private const string Open = "public interface I { int G(int x); } public class H { public Func<int, int> Call; } private static List<int> _k; private static int Count(List<int> l) => l.Count; ";
+
+  [TestCase("public static int F(H h) { var l = new List<int>(); l.Add(1); var s = 0; foreach (var x in l) s += h.Call(x); l.Add(2); return s + l.Count; }", TestName = "Go list out of reach: a function from outside")]
+  [TestCase("public static int F(H h) { var l = new List<int> { 1, 2 }; var s = 0; foreach (var x in l) s += h.Call(x); return s; }", TestName = "Go list out of reach: filled through a temporary")]
+  [TestCase("public static int F(I i) { var l = new List<int>(); l.Add(1); var s = 0; foreach (var x in l) foreach (var y in l) s += i.G(x + y); return s; }", TestName = "Go list out of reach: an interface no class implements, two loops")]
+  [TestCase("public static int F(H h) { var l = new List<int>(); l.Add(1); var s = 0; foreach (var x in l) { l = new List<int>(); s += h.Call(x); } return s + l.Count; }", TestName = "Go list out of reach: the variable gets a new one")]
+  [TestCase("public static int F(H h) { var d = new Dictionary<int, int>(); d[1] = 2; var s = 0; foreach (var p in d) s += h.Call(p.Value); return s; }", TestName = "Go list out of reach: a dictionary")]
+  [TestCase("public static int F(H h) { var d = new HashSet<int>(); d.Add(2); var s = 0; foreach (var x in d) s += h.Call(x); return s; }", TestName = "Go list out of reach: a set")]
+  public void ACollectionOnlyTheFunctionHas_IsChangedByNoFunctionValue(string members) => Assert.That(Problems(Open + members), Is.Empty);
+
+  [TestCase("public static int F(H h) { var l = new List<int>(); l.Add(1); _k = l; var s = 0; foreach (var x in l) s += h.Call(x); return s; }", TestName = "Go list in reach: stored")]
+  [TestCase("public static List<int> F(H h) { var l = new List<int>(); l.Add(1); foreach (var x in l) h.Call(x); return l; }", TestName = "Go list in reach: returned")]
+  [TestCase("public static int F(H h) { var l = new List<int>(); l.Add(1); var s = Count(l); foreach (var x in l) s += h.Call(x); return s; }", TestName = "Go list in reach: passed on")]
+  [TestCase("public static int F(H h) { var l = new List<int>(); l.Add(1); var m = l; var s = 0; foreach (var x in l) s += h.Call(x); return s + m.Count; }", TestName = "Go list in reach: a second variable")]
+  [TestCase("public static int F(H h) { var l = new List<int>(); l.Add(1); h.Call = x => { l.Add(x); return x; }; var s = 0; foreach (var x in l) s += h.Call(x); return s; }", TestName = "Go list in reach: captured")]
+  [TestCase("public static int F(H h) { Func<int> g = () => { var l = new List<int>(); l.Add(1); _k = l; var s = 0; foreach (var x in l) s += h.Call(x); return s; }; return g(); }", TestName = "Go list in reach: made in a closure and stored")]
+  [TestCase("public static int F(H h, List<int> l) { var s = 0; foreach (var x in l) s += h.Call(x); return s; }", TestName = "Go list in reach: a parameter")]
+  [TestCase("public static int F(H h) { var l = new List<int>(); l.Add(1); var s = 0; foreach (var x in l) { s += h.Call(x); if (s < 9) l.Add(s); } return s; }", TestName = "Go list in reach: the loop adds to it")]
+  public void ACollectionAnyoneElseMayHave_IsRefused(string members) => Assert.That(Problems(Open + members), Has.Some.Contains("PLY2160"));
 
   /// <summary>A function value whose body is not in the module, or which a virtual call selects, may do anything.</summary>
   [Test]

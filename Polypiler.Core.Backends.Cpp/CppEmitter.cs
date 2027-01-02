@@ -63,7 +63,7 @@ public static partial class CppEmitter {
   /// <summary>The part of O0451 the legalization runs over a whole module (#4334): arrays of numbers put together with one allocation (<see cref="CppJoins"/>).</summary>
   public static PassEntry Joins { get; } = new("O0451", "multi-concatenation", PassStage.Target, PassKind.Optional);
 
-  /// <summary>The part of O0010 the legalization runs over a whole module (#4365, #4401): elements converted from where they are (<see cref="CppElementCopies"/>) and copies of whole lists (<see cref="CppListCopies"/>).</summary>
+  /// <summary>The part of O0010 the legalization runs over a whole module (#4365, #4401, #4907): elements converted from where they are (<see cref="CppElementCopies"/>), copies of whole lists (<see cref="CppListCopies"/>) and fields a variable names for one expression (<see cref="CppFieldNames"/>).</summary>
   public static PassEntry ElementCopies { get; } = new("O0010", "copy elision", PassStage.Target, PassKind.Optional);
 
   /// <summary>The part of O0011 the legalization runs over a whole module (#4443): new arrays made with the value they are filled with (<see cref="CppFills"/>).</summary>
@@ -108,7 +108,7 @@ public static partial class CppEmitter {
     if (Runs(Words, passes ?? TargetPassOptions.Default) && Runs(OperatorCalls, passes ?? TargetPassOptions.Default))
       module = CppOperatorCalls.RunOfAnySize(module);
     if (Runs(IntegralFloats, passes ?? TargetPassOptions.Default)) {
-      module = CppMaskedNumbers.Run(module);
+      module = CppMaskedNumbers.Run(CppScopedVariables.Split(module));
       // Integers of any size made of integers instead of floats: a count then has the bounds the words need.
       if (module.Functions.Any(function => IrTree.Nodes(function.Body).Any(CppWholeNumbers.IsOfAnySize)))
         module = CppOperatorCalls.WithoutEmptied(module, CppWholeNumbers.Run(module, ranges: new(module)));
@@ -151,6 +151,8 @@ public static partial class CppEmitter {
     // The words behind the trees: what is left of the floats is read as a word or is none. The next O0030 computes with them.
     if (Runs(IntegralFloats, passes ?? TargetPassOptions.Default) && IntegralFloatNarrowing.Run(CppWordNumbers.Run(module), IrType.I64, passes) is var words && !ReferenceEquals(words, module))
       module = decides ? CppOperatorCalls.WithoutEmptied(module, CppDecidedConditions.Decide(words)) : words;
+    if (Runs(IntegralFloats, passes ?? TargetPassOptions.Default))
+      module = CppScopedVariables.Join(module);
     // Again behind O0030: an index and a length that were floats are integers now, which have ranges and names.
     module = CppListStores.Settle(module);
     module = Runs(DecidedSizes, passes ?? TargetPassOptions.Default) ? CppDecidedSizes.Run(module) : module;
@@ -164,7 +166,7 @@ public static partial class CppEmitter {
     legalized = Runs(OperatorCalls, passes ?? TargetPassOptions.Default) ? CppOperatorCalls.Run(legalized) : legalized;
     legalized = Runs(Fills, passes ?? TargetPassOptions.Default) ? CppFills.Run(legalized) : legalized;
     // Nothing behind them has to know what a copy or a join reads: the types of the elements are settled.
-    legalized = Runs(ElementCopies, passes ?? TargetPassOptions.Default) ? CppElementCopies.Run(CppListCopies.Run(legalized)) : legalized;
+    legalized = Runs(ElementCopies, passes ?? TargetPassOptions.Default) ? CppFieldNames.Run(CppElementCopies.Run(CppListCopies.Run(legalized))) : legalized;
     legalized = Runs(Joins, passes ?? TargetPassOptions.Default) ? CppJoins.Run(legalized) : legalized;
     // Behind all that knows a slice by its clamps.
     legalized = Runs(Clamps, passes ?? TargetPassOptions.Default) ? CppClamps.Run(legalized, counts) : legalized;
