@@ -179,7 +179,8 @@ parameter in a field is that memory from where the view is made (#2851), so a wr
 seen by the array. A constructor or a function the module exports takes the memory of what it is given, a
 typed array as the memory of all of it. A second name of the view (`const t = s`), a view of a view, and
 a parameter an exported constructor hands on to `super` or to a local first are still refused with
-`PLY1102`, and the Rust backend, which has no memory type, refuses the field with `PLY1550`.
+`PLY1102`. The Rust backend, which has no memory type, writes the field as an array of its own where nothing in
+the module writes a memory or the array it is made of afterwards (#4920), and otherwise refuses it with `PLY1550`.
 A typed array and a view of the same elements that reach one place - a parameter, a variable, the arms of
 a conditional - make it a view, and the typed array goes in as the view of all of it (#2757): a write
 through the parameter is seen by the array, as it is in node, and no copy is made. A parameter JSDoc
@@ -187,7 +188,8 @@ states as `uint8[]` and its kin is a view where a view of the stated elements re
 reach one place join what they view, whichever comes first. An array or a view that may be `null`
 where a view is expected makes the place an optional memory, which traps on a read where it holds none, as
 node throws there (#2848, [ADR 0305](../adr/0305-optional-memory.md)); `Array.from`, a spread, `slice`, `subarray`
-and `fill` of it work on the memory it holds and trap the same way (#3842). An array that may be `undefined`
+and `fill` of it work on the memory it holds and trap the same way (#3842), and so do `set` of it and a `set` from
+it (#4792); a method traps before its arguments run. An array that may be `undefined`
 there is refused with `PLY1102`, and so is a view that genuinely shares a buffer with another, as two
 views over one `ArrayBuffer` do. A view passed where the function only reads an array of its elements is
 the `ViewToArray` copy of them at the call (#2839), unless the copy could be told from the view (#2675): something
@@ -200,6 +202,10 @@ class where the key is known only at run time (#2955). A function of
 the module then takes the view itself, in a copy of it for views. A member of a class, and a function that keeps the
 parameter, has no such copy, and the call is refused with `PLY1102`. Two arrays a caller from outside passes, or
 stores into two fields, are taken as two, as for an Array copied at the boundary (#2431).
+The other copies of a call - a typed array into a list (#2431), a list into an array (#2453), rows (#2759), an array of
+narrower numbers into one of wider ones (#2519) - are not taken either where the function keeps the parameter past the
+call (#3787), as a closure that runs later would miss what the caller writes into its array by then, or where something
+the call runs may write the array (#4845): the call is refused with `PLY1102`. A parameter or a local of the closure's own of that name captures nothing.
 A view that escapes into a variable of the module or a closure is not imported yet. `for…of` over
 a plain `Array` is refused.
 

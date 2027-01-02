@@ -54,10 +54,10 @@ internal sealed partial class KotlinLowerer {
       if (Unqualified(argument.Name) == "Result" && this.TypeNamed("Result") is null && !this._classTemplates.ContainsKey("Result"))
         throw Refuse(KotlinFrontend.Type, argument, $"a Result as a type argument of {name} is outside the imported subset");
 
-      // A nullable Char is an element of a list only: a key is compared and written as what it is (#4345).
-      return Unqualified(argument.Name) == "Char" && (!argument.Nullable || index == 0 && name.EndsWith("Set", StringComparison.Ordinal) || index == 0 && name.EndsWith("Map", StringComparison.Ordinal))
-        ? throw Refuse(KotlinFrontend.Type, argument, "a collection of Char is outside the imported subset: its elements would be numbers")
-        : this.TypeOf(argument);
+      if (Unqualified(argument.Name) == "Char")
+        this.RequireChars(argument);
+
+      return this.TypeOf(argument);
     }
 
     IrType? made = (name, type.Arguments.Count) switch {
@@ -233,7 +233,7 @@ internal sealed partial class KotlinLowerer {
     for (var index = 0; index < parts.Count; ++index) {
       var part = this.Expression(parts[index], wanted?.Fields[index].Type);
       if (this.IsChar(part) && wanted is null)
-        throw Refuse(KotlinFrontend.Type, parts[index], "a Pair of a Char is outside the imported subset: its part would be a number");
+        this.RequireChars(parts[index], "a Pair");
 
       values.Add(wanted is null ? part : this.Coerce(part, wanted.Fields[index].Type, parts[index]));
     }
@@ -705,7 +705,7 @@ internal sealed partial class KotlinLowerer {
   private bool HasJavaPropertyHash(IrField property, HashSet<Container> within) {
     var present = property.Type.IsOptional ? property.Type.Underlying! : property.Type;
     return present.IsObject ? this.HasJavaHash(present, within)
-      : (present != IrType.U16 || this._charFields.Contains(property)) && IrCollections.HasJavaFieldHash(property.Type);
+      : (present != IrType.U16 || !this.NamesUShort || this._charFields.Contains(property)) && IrCollections.HasJavaFieldHash(property.Type);
   }
 
   /// <summary>Whether instances of a class are hashed by their identity: no data class, pair or triple, nor a class above one, and no class of its hierarchy overrides <c>hashCode</c>.</summary>
@@ -798,9 +798,10 @@ internal sealed partial class KotlinLowerer {
   private IrType? ElementWanted(KCall call, IrType? expected, IrTypeKind kind, int argument = 0) {
     if (call.TypeArguments.Count > argument) {
       var written = call.TypeArguments[argument];
-      return Unqualified(written.Name) == "Char" && (!written.Nullable || kind != IrTypeKind.List && argument == 0)
-        ? throw Refuse(KotlinFrontend.Type, written, "a collection of Char is outside the imported subset: its elements would be numbers")
-        : this.TypeOf(written);
+      if (Unqualified(written.Name) == "Char")
+        this.RequireChars(written);
+
+      return this.TypeOf(written);
     }
 
     var wanted = expected?.IsOptional == true ? expected.Underlying : expected;
@@ -819,7 +820,7 @@ internal sealed partial class KotlinLowerer {
 
       var value = this.Expression(argument, element ?? lowered.FirstOrDefault().Value?.Type);
       if (this.IsChar(value))
-        throw Refuse(KotlinFrontend.Type, argument, "a collection of Char is outside the imported subset: its elements would be numbers");
+        this.RequireChars(argument);
 
       lowered.Add((value, argument));
     }
@@ -904,7 +905,7 @@ internal sealed partial class KotlinLowerer {
 
       var value = this.Expression(argument, wanted is null ? null : IrType.Optional(wanted));
       if (this.IsChar(value))
-        throw Refuse(KotlinFrontend.Type, argument, "a collection of Char is outside the imported subset: its elements would be numbers");
+        this.RequireChars(argument);
 
       if (value is not (IrConst or IrStrConst)) {
         var held = this.NewLocal("element", value.Type);
@@ -963,7 +964,27 @@ internal sealed partial class KotlinLowerer {
       throw this.Unknown(call, "map");
 
     var type = this.Checked(IrType.Map(keyType, valueType, order(keyType)), call);
-    return keys.Count == 0 ? new IrCollection(IrCollectionOp.MapNew, type, type.Order == MapOrder.JavaHash ? [Integer(16)] : []) : this.MapOf(type, keys, values);
+    if (keys.Count == 0)
+      return new IrCollection(IrCollectionOp.MapNew, type, type.Order == MapOrder.JavaHash ? [Integer(16)] : []);
+
+    return this.EntriesInterleave(entries) ? this.MapInOrder(type, keys, values) : this.MapOf(type, keys, values);
+  }
+
+  /// <summary>Whether the value of an entry and the key of a later one could tell which of them runs first.</summary>
+  private bool EntriesInterleave(List<(KExpression Key, KExpression Value)> entries) {
+    var keys = entries.Select((entry, index) => (entry.Key, Index: index)).Where(entry => !this.IsSettled(entry.Key)).ToList();
+    return keys.Count > 0 && entries.Select((entry, index) => (entry.Value, Index: index)).Where(entry => !this.IsSettled(entry.Value))
+      .Any(value => keys.Any(key => key.Index > value.Index && this.OrderMatters(value.Value, key.Key)));
+  }
+
+  /// <summary>A new map each entry of which is put as it is evaluated, the key and then the value (#4545), as <c>mapOf</c> evaluates its pairs.</summary>
+  private IrExpr MapInOrder(IrType type, IReadOnlyList<IrExpr> keys, IReadOnlyList<IrExpr> values) {
+    var map = this.NewLocal("map", type);
+    this._pending.Add(new IrDeclare(map, new IrCollection(IrCollectionOp.MapNew, type, type.Order == MapOrder.JavaHash ? [Integer(JavaCapacity(keys.Count))] : [])));
+    foreach (var (key, value) in keys.Zip(values))
+      this._pending.Add(new IrExprStmt(new IrCollection(IrCollectionOp.MapPut, IrType.Void, [Local(map), key, value])));
+
+    return Local(map);
   }
 
   /// <summary>
@@ -1438,6 +1459,42 @@ internal sealed partial class KotlinLowerer {
   }
 
   /// <summary>
+  /// The function of <c>take</c>, <c>drop</c>, <c>takeLast</c> or <c>dropLast</c> of a list or a set (#4280): a new
+  /// list of the elements kept, in order; a count past the size takes or drops everything, a negative one throws
+  /// <c>IllegalArgumentException</c>.
+  /// </summary>
+  private string TakenElements(string name, IrType type) => this.Helper($"{name} {type}", IrType.List(type.Element!),
+    [new IrLocal("source", type), new IrLocal("count", IrType.I32)], parameters => {
+      var (source, count) = (Local(parameters[0]), Local(parameters[1]));
+      var (size, at, from, to) = (new IrLocal("size", IrType.I32), new IrLocal("at", IrType.I32), new IrLocal("from", IrType.I32), new IrLocal("to", IrType.I32));
+      var (kept, element) = (new IrLocal("kept", IrType.List(type.Element!)), new IrLocal("element", type.Element!));
+      // The elements kept are those at [from, to): at the start (take, dropLast) or at the end (drop, takeLast).
+      IrExpr fewer = new IrBinary(IrBinaryOp.Subtract, Local(size), Local(at));
+      var (start, end) = name switch {
+        "take" => ((IrExpr)Integer(0), (IrExpr)Local(at)),
+        "drop" => (Local(at), Local(size)),
+        "takeLast" => (fewer, Local(size)),
+        _ => (Integer(0), fewer)
+      };
+      var inside = new IrBinary(IrBinaryOp.LogicalAnd, new IrBinary(IrBinaryOp.GreaterOrEqual, Local(at), Local(from)), new IrBinary(IrBinaryOp.Less, Local(at), Local(to)));
+      return [
+        new IrIf(new IrBinary(IrBinaryOp.Less, count, Integer(0)), new IrBlock([new IrThrow(this.NewException(IrExceptionClass.ArgumentException,
+          Concat(new IrStrConst("Requested element count "), Concat(Decimal(count), new IrStrConst(" is less than zero.")))))]), null),
+        new IrDeclare(size, Count(source)),
+        new IrDeclare(at, new IrConditional(new IrBinary(IrBinaryOp.Greater, count, Local(size)), Local(size), count)),
+        new IrDeclare(from, start),
+        new IrDeclare(to, end),
+        new IrAssign(at, Integer(0)),
+        new IrDeclare(kept, new IrCollection(IrCollectionOp.ListNew, IrType.List(type.Element!), [])),
+        new IrForEachCollection(source, EnumerationMode.Checked, element, null, new IrBlock([
+          new IrIf(inside, new IrBlock([new IrExprStmt(new IrCollection(IrCollectionOp.ListAdd, IrType.Void, [Local(kept), Local(element)]))]), null),
+          new IrAssign(at, new IrBinary(IrBinaryOp.Add, Local(at), Integer(1)))
+        ])),
+        new IrReturn(Local(kept))
+      ];
+    });
+
+  /// <summary>
   /// <c>getOrElse(i) { j -> d }</c> of a list (#4298): the element inside the list, else the lambda's value
   /// for the index, run only then.
   /// </summary>
@@ -1479,7 +1536,6 @@ internal sealed partial class KotlinLowerer {
       return element;
     }
 
-    static IrType Plain(IrType type) => type.IsOptional ? type.Underlying! : type;
     var (own, other) = (Plain(element), Plain(given));
     var common = own.IsObject && other.IsObject && own.IsAssignableTo(other) ? other : own;
     return element.IsOptional || given.IsOptional ? Nullable(common, at) : common;
@@ -1505,9 +1561,10 @@ internal sealed partial class KotlinLowerer {
     }
 
     switch (name, arguments.Count) {
-      case ("isEmpty", 0):
+      // none() and any() without a predicate ask the same (#4805).
+      case ("isEmpty" or "none", 0):
         return new IrBinary(IrBinaryOp.Equal, Count(receiver), Integer(0));
-      case ("isNotEmpty", 0):
+      case ("isNotEmpty" or "any", 0):
         return new IrBinary(IrBinaryOp.NotEqual, Count(receiver), Integer(0));
       case ("contains", 1):
         return this.CollectionContains(receiver, this.Expression(arguments[0], key), arguments[0]);
@@ -1517,6 +1574,9 @@ internal sealed partial class KotlinLowerer {
         return this.CollectionIfEmpty(receiver, fallback, call);
       case ("clear", 0):
         return Op(type.Kind switch { IrTypeKind.List => IrCollectionOp.ListClear, IrTypeKind.Set => IrCollectionOp.SetClear, _ => IrCollectionOp.MapClear }, IrType.Void);
+      case ("take" or "drop", 1) when !type.IsMap():
+      case ("takeLast" or "dropLast", 1) when type.IsList:
+        return new IrCall(this.TakenElements(name, type), IrType.List(element), [receiver, Argument(0, IrType.I32)]);
       case ("toList" or "toMutableList", 0) when !type.IsMap():
         return this.Copy(receiver, IrType.List(element));
       case ("distinct", 0) when !type.IsMap():
@@ -1537,7 +1597,7 @@ internal sealed partial class KotlinLowerer {
       case ("toMap", 0):
         return this.ToMap(receiver, call);
       case ("toSortedMap", 0 or 1) when type.IsMap():
-        return this.SortedMap(receiver, arguments, call);
+        return this.SortedMap(receiver, call);
       case ("singleOrNull", 0) when type.Kind == IrTypeKind.Set && call.Trailing is null:
         return this.SingleOrNull(receiver, call);
       case ("chunked", 1) when !type.IsMap():
@@ -1552,8 +1612,16 @@ internal sealed partial class KotlinLowerer {
           return this.ListElement(receiver, Argument(0, IrType.I32));
         case ("set", 2):
           return this.ListStore(receiver, Argument(0, IrType.I32), Argument(1, element));
-        case ("add", 1):
+        case ("add", 1) when ReferenceEquals(call, this._discarded):
           return Op(IrCollectionOp.ListAdd, IrType.Void, Argument(0, element));
+        // Where its value is read it is true: the collection changed (#4851).
+        case ("add", 1): {
+          var helper = this.Helper($"add {type}", IrType.Bool, [new IrLocal("list", type), new IrLocal("value", element)], parameters => [
+            new IrExprStmt(new IrCollection(IrCollectionOp.ListAdd, IrType.Void, [Local(parameters[0]), Local(parameters[1])])),
+            new IrReturn(new IrConst(IrType.Bool, 1))
+          ]);
+          return new IrCall(helper, IrType.Bool, [receiver, Argument(0, element)]);
+        }
         case ("indexOf", 1):
           return this.IndexOf(receiver, Argument(0, element));
         case ("count", 0) when call.Trailing is null:

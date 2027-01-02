@@ -226,9 +226,20 @@ and reads array initializer literals `DIM a%() = {10,
 ..b}`,
 typing an array without suffix or type from its widest element (#4127),
 `FOR EACH v IN` an array (#4134),
+the sized type names `UINT8` to `INT64` of the classic scalars (#4262),
 `DIM x [AS type] = value` with the type inferred as PB-Compiler infers it and `FUNCTION f(...) = expression` (#4143),
+`ENUM` blocks of integer constants and type aliases `TYPE Handle AS DWORD`, of pointers too (#4242),
 the ternary `IF(c, a, b)` and `ANDALSO`/`ORELSE`, which evaluate only what they need (#4198),
-and nullables `AS T?` with `NOTHING`, `??` and `?.`, error 5 for an empty one read as a value (#4208).
+nullables `AS T?` with `NOTHING`, `??` and `?.`, error 5 for an empty one read as a value (#4208),
+compound assignment `n% += 1`,
+the shift and rotate operators `<<` `>>` `>>>` `<<>` `<>>` and `x IN {a, lo TO hi}` (#4233),
+`TYPE` members `SUB` and `FUNCTION` called as `o.M` with the record as `THIS` (#4177),
+`TYPE` members `PROPERTY GET`/`SET` as blocks,
+one-liners or bodiless over `FIELD`,
+and `PROPERTY P AS T` (#4178),
+`DEFER` run when its block exits,
+also on a fault (#4194),
+constructors `r = Type(args)`, `DIM r = Type(args)` and `USING r = Type(args)` or `USING r AS Type` with `r.Dispose` deferred (#4180).
 Not yet:
 devices,
 `ON KEY`,
@@ -381,6 +392,14 @@ the indexer (error 5 outside the list),
 copies to and from arrays,
 and loops over a list,
 which raise error 203 where .NET's enumerator sees the list changed.
+PowerBASIC takes the address of such an array before it evaluates a subscript,
+and a call may make the array grow and move,
+so a call in the list,
+the object,
+the array,
+the index or the value of an access runs first (#3781, #4529),
+after whatever the source evaluates before it;
+a call of a function that only computes stays in its place.
 A function whose allocations all die with its call is a region (#3815, [O0503](../optimizations/O0503-target-region-release.md)):
 it marks the top of every pool,
 store and the table of sequences it reaches when it starts and sets them back before each exit,

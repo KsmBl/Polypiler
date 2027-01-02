@@ -311,22 +311,13 @@ public static partial class GoEmitter {
     if (streams.Count > 0)
       return [.. streams.Select(name => InexpressibleDescriptor.At($"'stream' cannot be expressed in Go profile '{profile.Name}'") with { Cause = $"in {name}" })];
 
-    // A map or a set with an optional key (#4345) has no form here; the C# backend keeps it.
-    var optional = IrCollections.OptionalKeyed(module);
-    if (optional.Count > 0)
-      return [.. optional.Select(name => InexpressibleDescriptor.At($"'a map or a set with an optional key' cannot be expressed in Go profile '{profile.Name}'") with { Cause = $"in {name}" })];
-
-    // A digest (#2993) has no form here; the C# backend keeps it.
-    var digests = IrHostDigests.Of(module);
-    if (digests.Count > 0)
-      return [.. digests.Select(name => InexpressibleDescriptor.At($"'a digest' cannot be expressed in Go profile '{profile.Name}'") with { Cause = $"in {name}" })];
-
     var settings = Settings(module, options).ToList();
     if (settings.Count > 0)
       return settings;
 
     var writer = new Writer(profile, capabilities ?? GoCapabilities.Standard, FloatMode.Accurate, PackageName(module, options));
-    writer.Module(module);
+    // As Build does: what the writer proves of a string holds for a node in one place.
+    writer.Module(GoSingleNodes.Run(module));
     return writer.Problems;
   }
 

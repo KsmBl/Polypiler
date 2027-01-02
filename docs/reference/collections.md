@@ -16,8 +16,8 @@ Related: [repository README](../../README.md) · [optional values](optional-valu
   or a value is a scalar, a string, a class reference, a struct or a collection; a key or an element
   of a set is no struct. A key or an element of a set may be optional, except of a floating-point
   number (`map<str?, i32, insertion>`, #4345): the absent value is one key, equal to itself alone,
-  with the Java hash 0. The interpreter and the C# backend keep such a map; every other backend
-  refuses a module that has one. An element of a list may be an optional number (`list<u8?>`, #2676),
+  with the Java hash 0. The interpreter, the C# and the Go backend (#4894) keep such a map; every other
+  backend refuses a module that has one. An element of a list may be an optional number (`list<u8?>`, #2676),
   which `ListRemoveLast` does not take yet; no other optional value is an element of a list yet.
 - **Order** (`MapOrder`). `Insertion` is JavaScript's: the order keys were first inserted, a removed
   key gone, inserted again last (ECMA-262 §24.1, §24.2). `SlotReuse` is .NET's: entries in the order
@@ -92,6 +92,7 @@ reference source (`Dictionary.Remove` links the freed entry as the new head of t
 | Construct | IR | Status |
 | --- | --- | --- |
 | `List<T>`: `new()`, `new(array)`, initializers, collection expressions, `Add`, `Insert`, `RemoveAt`, `Clear`, `Count`, the indexer (also `l[i] op= v`), `Contains`, `IndexOf`, `ToArray` | `List` | supported |
+| `l.Remove(x)` (#4900) | `ListIndexOfEquals`, then `ListRemoveAt` where it found one: in place as a statement, in a private function `RemoveItem` of the module where its value is used | supported; elements `IndexOf` refuses, tuples and structs without an equality of their own, are `PLY1002` |
 | `Dictionary<K, V>`: `new()`, `{ k, v }` (`Add`) and `[k] = v` initializers, the indexer (`Get`, `Put`, `d[k] op= v`), `Add`, `TryAdd`, `ContainsKey`, `Remove`, `Clear`, `Count` | `Map(SlotReuse)` | supported |
 | `d.TryGetValue(k, out var v)` inside an expression (#4533): behind `&&` or `\|\|`, in `?:`, the condition of a loop, a returned value | of a value type `not IsNone(v := MapTryGet)`, one lookup; `v` is read as the value it holds where the key was found, as that or the default value elsewhere. Of an object `not IsNull(v := MapTryGet)`, or a `null` of its own where `v` may be read for a missing key. Of an array, a string or a collection `ContainsKey` and `v := MapGet` | supported; `if (d.TryGetValue(k, out var v) && c) S` is the row below with `if (c) S` in it, `out _` and a `v` nothing names are `ContainsKey`; an array, a string or a collection that may be read for a missing key, a value type in a variable that exists already or is written again, and a `v` of a loop a function in it keeps are `PLY1002` |
 | `d.TryGetValue(k, out var v);` as a statement (#4533) | `v = MapTryGet ?? default`, of an object `ContainsKey ? MapGet : null` | supported, also into an existing variable; an array, a string or a collection is `PLY1002` |

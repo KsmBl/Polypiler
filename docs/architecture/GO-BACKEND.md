@@ -55,7 +55,9 @@ NOT EDIT.` Names are MixedCaps (`GoNaming`): a public function is exported, ever
 the initialisms of the Go conventions stay in one case (`GetID`, `CRC32Update`), a keyword or
 predeclared name gets a trailing `_`. Go has no overloading and exports by the case of the first letter,
 so of `fFunc` and `FFunc` the one the source calls so is `FFunc`, the other `FFunc2` (#3096); where none of
-the functions with one Go name is called so (`get_id`, `getId`), they are `PLY2172`. A module called `main` is the package
+the functions with one Go name is called so (`get_id`, `getId`), they are `PLY2172`, unless the names differ in the
+underscores at their end alone, which a frontend adds to a name that is taken: of `Box.Int.g` and `Box.Int.g_` the
+shortest is `BoxIntG`, the other `BoxIntG2` (#4923). A module called `main` is the package
 `main_`: a package `main` is a program, which needs a function `main` and which nothing imports (#4514). An invalid `--go-module` is `PLY2173`.
 
 ## Lowering
@@ -103,6 +105,7 @@ the functions with one Go name is called so (`get_id`, `getId`), they are `PLY21
 | string of an array of code units, its code units (#3053) | `plyTextOfUnits(a)`, `plyTextOfUnitRange(a, i, n)`; `utf16.Encode([]rune(s))` |
 | test of a regular expression (#2994) | `plyPattern.MatchString(s)`, with `var plyPattern = regexp.MustCompile("…")` once per pattern and flags, or `plyPattern.MatchString(plySplitPairs(s))` for one of halves of surrogate pairs (#4689); [below](#regular-expressions) |
 | match of a regular expression with its groups (#4557) | `plyRegexExec(s, pattern, start)`, the start and the length of each as `[]int32`; [below](#regular-expressions) |
+| XML document (#4861) | `plyParseXml(text, options)`, a `*plyXmlDocument` with a tree of `*plyXmlNode`; its reads are `n.kind`, `n.name`, `int32(len(n.children))`, `n.children[i]`, `n.attributes[i].value`, `n.parent`; [XML](../reference/xml.md#go) |
 | text of an `f64` by ECMA-262, `parseInt` (#2933) | `plyFormatEcma(x)`, the shortest digits of `strconv.FormatFloat` in ECMA-262's layout; `plyParseIntEcma(s, radix)`, the radix 0 where the source names none |
 | text of an `f64` by ECMA-262 that can only be whole, `"#" + (index + 1)` (#4025) | `strconv.FormatInt(int64(index)+1, 10)`: the text of the integer O0030 computes. `GoWholeTexts` runs O0030 with these texts in it. `-0` is `0` in both; .NET's text, which keeps the sign, is not one of them |
 | number read by ECMA-262 (#3734) | `plyParseNumberEcma(s)` for `Number(s)`, `plyParseFloatEcma(s)`: the grammar first, then `strconv.ParseFloat` |
@@ -132,6 +135,7 @@ the functions with one Go name is called so (`get_id`, `getId`), they are `PLY21
 | paths and directories of the host (#4583) | `plyExists(p)`, `plyIsDirectory(p)`, `plyRemove(p)`, `plyRename(from, to)`, `plyMakeDirectory(p)`, `plyRemoveDirectory(p)`, `plyListDirectory(p)`, `plyFileSize(p)`, `plyModified(p)`, `plyWorkingDirectory()` |
 | random number, secure random bytes (#3059) | `rand.Float64()` of `math/rand/v2`; `plySecureBytes(n)` of `crypto/rand`, `integer overflow` for a negative count |
 | clocks and the zone of the host (#3059) | `time.Now().UnixNano()`; `int64(time.Since(plyStart))` with `var plyStart = time.Now()`; `plyLocalOffset(t)`, `plyLocalAbbreviation(t)`, `time.Unix(0, t).IsDST()` |
+| digest of the host (#4865) | `hash.Hash`: `md5.New()`, `sha1.New()`, `sha256.New()`, `sha512.New384()`, `sha512.New()`; `plyDigestUpdate(h, b, offset, length)`, which cuts the range with the length of `b` as its end, not its capacity; `plyDigestFinish(h)`, which resets, and `h.Reset()` where nobody reads the hash. The names `hash`, `md5`, `sha1`, `sha256` and `sha512` are taken in a module with a digest alone |
 | the first value of a global | `var x int32 = 5`; one that needs statements is the result of a function literal called there, `var x int32 = func() int32 { …; return t }()`, whose names Go counts for the order of the variables (#3095) |
 | whole-number arithmetic on `f64` (#3097) | `GoEmitter.Legalize` runs [O0030](../optimizations/O0030-integral-float-narrowing.md) with `i64`: `block[t*4+1]`. Sums, differences, products and bitwise operators of 64 bits wrapped to 32 are written on 32; an index of unknown range stays on 64 bits ([below](#indexes)). Off by `--opt none` and `--disable-opt O0030` |
 | sum a function converts, `ToUint32(a + b)` (#3242) | `a + b`: a call of a function that only converts its number is the conversion itself where the argument is made of whole numbers below `2^53`. `GoConversionCalls` runs in front of `GoFloatCounters` and is part of O0030. The function stays in the package |
@@ -157,11 +161,13 @@ the functions with one Go name is called so (`get_id`, `getId`), they are `PLY21
 | test of an index that a loop has answered (#4246) | not written: `bytes = append(bytes, uint8(x))` for `if i >= 0 && i < length { … }` below `i < length`; one side alone where the other one is open, `if i+1 < length`. `GoKnownBounds.WithoutTests`, part of [O0008](../optimizations/O0008-range-and-known-bits-simplification.md) |
 | comparison with the length of an array or a list whose answer is known (#3923, #3927, #4154) | not written: `state[i] = t` for `if uint32(len(state)) > uint32(i) { state[i] = t }` of `state := make([]uint8, 16)` in a loop up to 16. The length follows from what made the array, from an access or a test in front, and for an unexported function or method that nothing but direct calls reach from what these calls pass. A list, and an array or a list in a field of an object a variable names, is followed until something may replace or resize it: `k.K[3] = t` behind `k.K = make([]uint32, 4)`, unless a statement in between, or a function it may run, writes a field of that name and type or changes the length of a list of its type. What may be `nil` keeps the test unless a test or an access in front has shown it, as do what a closure captures and a parameter a caller of the package gives. A store into a list asks whether it stands at its length, where JavaScript grows the array: it is `w[i] = t` where the list never grows, and `w = append(w, t)` in a loop that fills it from its start. All such stores are taken for ones that never append, and those the analyses do not show under that are given up, until the rest is shown (`GoKnownLengths.Appends.cs`). The length may be a variable or that of another array as well, `w[i] = t` in a loop up to `len(table)` for `w := make([]uint8, len(table))`; a list that only gets longer keeps the elements it was made with, so one store that may append leaves the others below its first length alone; and what a function returns is as long as the expression it makes it with says of the arguments, `nulls(n)` (#4432, `GoKnownLengths.Bounds.cs`). A list with one name in the function that makes it is no other list, whatever else grows. `GoKnownLengths` runs in front of the second `GoDecidedConditions`, which leaves out what the answer switches off, and is part of [O0008](../optimizations/O0008-range-and-known-bits-simplification.md): off by `--opt none` |
 | clamp of a floating-point number to the range of an integer type (#3670) | one saturating conversion: `plyFloatToUint8Sat(x)` for `(byte)Math.Clamp(x, 0, 255)` and `(byte)Math.Clamp((int)x, 0, 255)`, `plyFloatToUint8Sat(float64(x*255.0) + 0.5)` for `(byte)(Math.Clamp(x, 0, 1) * 255 + 0.5)`. The bounds are carried through roundings, constants added or subtracted, positive factors and conversions, each rounded as its step rounds; a clamp whose bounds are not exactly the limits of a type in the end stays, as does a conversion that traps. `GoSaturatedClamps` runs in front of `GoKnownBounds` and is part of [O0008](../optimizations/O0008-range-and-known-bits-simplification.md): off by `--opt none` |
-| condition that is a constant (#3113) | not written, nor what it switches off: `if (!this.buffer)` of a buffer that always is there, `typeof x === "string"` of an array, a comparison of two numbers. `GoDecidedConditions` runs over every function in front of the legalization and of the writer; `x && false` stays where `x` calls or may trap; the branch taken is a block of its own only where a variable it declares has a namesake in the function. Part of [O0005](../optimizations/O0005-dead-code-elimination.md): off by `--opt none` and `--disable-opt O0005` |
+| condition that is a constant (#3113) | not written, nor what it switches off: `if (!this.buffer)` of a buffer that always is there, `typeof x === "string"` of an array, a comparison of two numbers. `GoDecidedConditions` runs over every function in front of the legalization and of the writer; `x && false` stays where `x` calls or may trap; the branch taken is a block of its own only where a variable it declares has a namesake in the function. A `try` without a `finally` that has nothing but a `return`, `break` or `continue` in it is that jump (#4819). Part of [O0005](../optimizations/O0005-dead-code-elimination.md): off by `--opt none` and `--disable-opt O0005` |
 | kind of a text that may be missing, a test asked twice (#4034) | `if t0 == nil \|\| *t0 == ""` for `!name \|\| typeof name !== "string"`: a choice between constant texts compared with one is the condition of the choice, and a test for `nil` or of equality is not asked on the right of `&&` or `\|\|` where the left has answered it. Only between sides that call and store nothing; `GoDecidedConditions.Answers.cs`, switched with #3113 |
 | function of the program that is one operator, `Add32(a, b)` (#3282) | the operator where it is called: `bits.RotateLeft32(e, -6) ^ bits.RotateLeft32(e, -11)` for `Xor32(RotR32(e, 6), RotR32(e, 11))`. `GoOperatorCalls` runs last in the legalization, over functions of integers whose body comes to one operator; conversions and what reduces the count of a shift are not counted. A call stays where its arguments would run in another order or another number of times. Part of [O0006](../optimizations/O0006-inlining.md): off by `--opt none` and `--disable-opt O0006` |
 | the initializer of the module (#2888) | `func init()`, which Go runs once when the package is loaded, after the variables have their values; a trap in it is a panic while loading. Nothing else of the package is named `init`: a function, a global or a constant of that name takes the next free one, `init2` |
+| an array global a statement replaces (#4016) | an assignment of the slice, `n = []int32{7}`: every array global is a slice variable of the package, whether it is replaced or not. A reader that took the old slice keeps it, a store through it reaches the global until the replacement. |
 | optional of a slice, a map, a function value or an exception (#1756) | the type itself; none `nil`, some the value, `x == nil`; an untested unwrap panics with `missing value` for `nil` |
+| optional of a memory, a view that may be missing (#4821) | the slice; none `nil`, `v == nil`. The slice of an array never is `nil`, even an empty one; a memory nothing was stored into may be, and becomes some by `plySomeUint8(m)`, which gives `[]uint8{}` for it |
 | optional of an integer of any size (#4228) | the `*big.Int` it is; none `nil`, `x == nil`: nothing changes one once it is a value, so there is no `**big.Int` |
 | optional of a struct (#4209) | `*P`; some `&P{X: 1}` of a struct made there, `new(p)` of any other, up to go1.25 `&[]P{p}[0]`; unwrap `*p`, a field of it `p.X`. Nothing writes through the pointer, so copies of the optional share it |
 | optional of a string, a number or a truth value | `*string`, `*int32`, …; some `new(x)`, of a constant of another type than its default `new(int32(8))`, up to go1.25 `&[]string{x}[0]` (#3942); unwrap `*x` |
@@ -246,7 +252,7 @@ temporary. Nothing is declared that nothing reads, also beside a variable of its
 is read (#3200), nor what only a statement without a form in Go read, or one behind a panic (#4513,
 `Passes/GoUnreadVariables.cs`, over the finished tree), `_ = d[i]` for the element of such a loop: a choice evaluated for its effect is an `if` with what
 its alternatives do, or nothing (#3068); a function whose end Go cannot see ends in `panic("unreachable")`. What `go vet`
-rejects as idle is not written either (#3493), nor what stands behind a throw or a jump (#4562): a variable assigned to itself once the value is written, with `_ = x`
+rejects as idle is not written either (#3493), nor what stands behind a throw or a jump (#4562), the test of a `do` whose body always leaves among it (#4925): a variable assigned to itself once the value is written, with `_ = x`
 in its place where nothing else uses the local, and a `return` of nothing or of a constant behind a loop without a
 `break` or another terminating statement.
 A function whose result has an element assigned, stepped or named by its address where it is called, `fresh()[0] = 9`,
@@ -296,7 +302,7 @@ UTF-8 becomes U+FFFD (#3059). Before `go1.22` a random number is no function of 
 source starts every run of a program with the same seed.
 
 Refused: a reference to an element of a list or to a field of one, which a longer list leaves behind, or to a string Go makes itself for a function that writes `null`; a loop over a map or a set that needs the slots or the count of changes of .NET; a stream of other values than bytes or over a view (#378); the identity of two arrays of a struct without fields, whose elements have no address of their own; two methods of one hierarchy for one method of an interface, the identity of an interface and a class that does not implement it, a test or cast of an interface for an exception of the library,
-an exception class of the module that hands a kind to `IoError`, a string that may be `null` as an element of a list or of an array whose type cannot follow (#3123), a member of a union or for a function value, the equality of a record in a hierarchy or with a field that is an exception or an interface some record implements, [cursors](../reference/sequences.md#cursors), and `==` of a union with a struct member or an optional slice or function
+an exception class of the module that hands a kind to `IoError`, a string that may be `null` as an element of a list or of an array whose type cannot follow (#3123), a member of a union, the equality of a record in a hierarchy or with a field that is an exception or an interface some record implements, [cursors](../reference/sequences.md#cursors), and `==` of a union with a struct member or an optional slice or function
 value (`PLY2150`, `PLY2151`, `PLY2160`, `PLY2170`).
 
 ## Interfaces
@@ -421,14 +427,17 @@ are the same.
 `null` (#2965): those the module gives `null` or a value that may be, tests for `null`, or leaves unset in
 a constructor. The methods of a virtual slot share their parameters and result. An array a call of a function
 value passes may reach every closure, function and method used as a value of that type, and what one of them
-gives, every such call may give (#3717). An exported parameter
+gives, every such call may give (#3717). Go has one type for all function values of a type, so a string one of them may be
+given `null` for, or may give as `null`, is a `*string` in that type, `func(int32) *string`, and in every function, method and
+closure used as a value of it (#4921). One of these that never holds `null` itself is read without a check, and what it is given to
+stays a `string`. An exported parameter
 the module does not test is taken to be given a value; a caller passes an empty array as an empty slice,
 since `nil` is `null`. `GoProvenNull` walks each function once for what a test or an earlier read has
 shown: behind `x != nil &&`, in the arm of an `if`, after an `if x == nil` that leaves; until the variable, or
 the field of any object, may be written, which for fields and globals is every call. An optional value of any kind
 is known the same way (#4229): `if p != nil { return *p }` reads without a second test that would panic with
 `missing value`, and a test for `undefined` alone shows nothing where the value may be `null`. What is shown holds
-for one place of the module, so `GoSingleNodes` first copies every node of the IR that stands in two: a pass
+for one place of the module, so `GoSingleNodes` first copies every node of the IR that stands in two, in the check of a module as in its translation (#4922): a pass
 that uses a tree twice does not leave the check of its first read on the second.
 
 | IR | Go |
@@ -581,6 +590,7 @@ func (i *Instance) Valid(k float64) bool {
 | `throw e;`, `throw;` | `panic(e)` with the error itself, `panic(plyNotNilError(e))` where it may be `nil`: `null reference` |
 | filters and several clauses | `if e.Error() == "one" { … }`, in order; `panic(e)` where none takes it. A test of the class of the exception caught gives the same after the `finally` blocks inside the `try` (#3231): `if plyIsFormatException(e) \|\| plyIsOverflowException(e) { … }`. So does a field of it that nothing but the constructors of its class writes (#4466): `if e := plyErrorAsCoded(err); e != nil && e.Code > 5 { … }`. A filter that has to run before them is `PLY2160` |
 | a clause without a statement | `_ = plyTry(…)` |
+| variable of the type `Exception` that begins with an exception of the module (#4820) | `var e error = NewCoded(…)`: `:=` would give it the type `*Coded`, which takes no other exception |
 | `finally` | `defer func() { … }()` of the function, or of the function literal around it, where nothing of that follows the `try`: it is the last statement, or the last of a block, of a branch of an `if` or of the body of a `try` that is (#3653). Otherwise of a function literal around the `try`. A panic in it replaces the one that runs, as in the IR |
 | `finally` that is one call without arguments of a method of a local (#3653) | `defer r.Close()`, behind `if r != nil` where the block tests a local that may be `nil`. Go evaluates the receiver at the `defer`, so not where something in the `try` may write the local, nor where it may be `nil` and is not tested |
 | `using` (#3653) | its [lowering](../reference/exceptions.md): `r := NewReader(n)`, `defer r.Dispose()`; where something follows the scope, and in a loop, `func() { r := NewReader(n); defer r.Dispose(); … }()` |
@@ -784,6 +794,10 @@ func flush(run, o *[]uint8) {
 }
 ```
 
+Nothing a loop calls changes a collection only its own function has, a function value from outside or an override
+included (#4924): the variable only ever gets collections made on the spot, no closure captures it, and the function uses it for
+operations and loops alone. So `foreach (var f in handlers) s += f(s);` over `var handlers = new List<Func<int, int>> { … }` is a `range`.
+
 One call `flush(&l, &l)` anywhere in the module, or a public `Flush`, and the loop is `PLY2160`.
 A loop that counts up to a length, a key that is looked up and an operand that is read first may be of that very
 collection, so for them its changes count.
@@ -800,6 +814,9 @@ for _, x := range *l {
 	}
 }
 ```
+
+Nothing but the loop holds a collection its own head makes (#4899), `new List<int>(l)`, `l.ToList()` or a call that
+returns a new one. What the body does to the source is no change of it, and the loop is `range` over the copy.
 
 A search compares two elements as the [equality by value](#equality-by-value) does two fields (#3646): records
 by `plyEqualStep(x, v)`, arrays by their identity, optional numbers by what they point to, and a NaN is found:
@@ -1003,6 +1020,20 @@ of both keys. A key that is changed after its insertion is not found, as on the 
 be seen the map is a `*plyValueHashMap[K, V]`: `plyHashMap` with `plySame…` for `==` and `plyHash…`, which is
 `31*hash + hash(field)`. `PLY2151`: such a map in .NET's order that keys are removed from, and a class with a value
 equality another derives from below the type of the key.
+
+An optional string, number, truth value or enum is a pointer in Go, whose `map` would compare it by identity. As a key
+of a map or an element of a set it is a `plyOptionalKey[T]` (#4894), a struct of the value and whether it is present, so
+that two absent keys are equal and no absent key equals a zero. The map is one of the above, as with a plain key:
+
+| Key | Go |
+| --- | --- |
+| `null` | `m[plyOptionalKey[string]{}]` |
+| known to be present | `m[plyOptionalKey[string]{held: "x", present: true}]` |
+| any other | `m[plyOptionalKeyOf(k)]` |
+| read by a loop | `k := t.key.pointer()` |
+
+In the order of the JVM its hash is `plyHashOptional(plyHashString)`, 0 for an absent key. An optional object is a pointer
+or an interface that is `nil` where it is absent, and is its own key.
 
 A test for a key and the reads of its value behind it are one lookup of Go's own `map` (#3854, `Writing/GoEmitter.Lookups.cs`):
 

@@ -176,20 +176,21 @@ public static partial class GoEmitter {
 
       header.AddRange(FloatManifest.Lines(module, mode, Runtime));
       header.AddRange(ImplementationSources.Notices(module.Implementations.Select(pair => pair.Implementation).Concat(module.Inlined)));
-      return new GoFile(header, package, this._hasStreams ? [StreamPackage] : [], this.TypedNulls([.. declarations, .. helpers]));
+      return new GoFile(header, package, [.. this._hasStreams ? [StreamPackage] : Array.Empty<string>(), .. this._hasDigests ? _packagesOfDigests : []], this.TypedNulls([.. declarations, .. helpers]));
     }
 
     /// <summary>
     /// The packages of the standard library a file names, through the selectors it uses. Two are called <c>rand</c>:
     /// a helper reads bytes from <c>crypto/rand</c>, the package itself draws numbers from <c>math/rand/v2</c>, and no file does both.
-    /// The packages the tree names already are imported by a file that uses them: <c>io</c> in a module with streams.
+    /// The packages the tree names already are imported by a file that uses them: <c>io</c> in a module with streams, <c>hash</c> and those of the algorithms in one with digests.
     /// </summary>
     public static IReadOnlyList<string> Imports(GoFile file) {
       var used = GoSyntaxRewriter.DescendantsAndSelf(file).OfType<GoSelector>().Where(selector => selector.Target is GoIdent).Select(selector => (Package: ((GoIdent)selector.Target).Name, selector.Name)).ToHashSet();
       var names = used.Select(member => member.Package).ToHashSet(StringComparer.Ordinal);
       return [.. _packages.Where(pair => names.Contains(pair.Name)).Select(pair => pair.Path)
         .Concat(_packagesOfFiles.Where(pair => names.Contains(pair.Name) && GoHelpers.HasFiles(file)).Select(pair => pair.Path))
-        .Concat(file.Imports.Where(names.Contains))
+        .Concat(GoHelpers.XmlPackages.Where(pair => names.Contains(pair.Name) && GoHelpers.HasXml(file)).Select(pair => pair.Path))
+        .Concat(file.Imports.Where(path => names.Contains(path[(path.LastIndexOf('/') + 1)..])))
         .Concat(names.Contains("rand") ? [used.Contains(("rand", "Read")) ? "crypto/rand" : "math/rand/v2"] : []).Order(StringComparer.Ordinal)];
     }
 
@@ -224,6 +225,13 @@ public static partial class GoEmitter {
       if (this._hasStreams)
         this._packageNames.UnionWith([StreamPackage, .. _packagesOfFiles.Select(pair => pair.Name)]);
 
+      this._hasDigests = HasDigests(module);
+      if (this._hasDigests)
+        this._packageNames.UnionWith(_packagesOfDigests.Select(path => path[(path.LastIndexOf('/') + 1)..]));
+
+      if (module.Functions.SelectMany(function => IrTree.Nodes(function.Body)).Any(node => node is IrIntrinsic operation && IrXml.IsXml(operation.Op)))
+        this._packageNames.UnionWith(GoHelpers.XmlPackages.Select(pair => pair.Name));
+
       this._packageNames.UnionWith(GoNaming.Keywords);
       this._packageNames.UnionWith(GoNaming.Reserved);
       this._packageNames.Add(package);
@@ -250,7 +258,8 @@ public static partial class GoEmitter {
     /// <summary>
     /// The Go name of every function. Exported functions keep their MixedCaps name. Of several with one
     /// name the function the source calls so keeps it, and the others take the next free ones once all
-    /// exported names are given (#3096); where none is called so, nothing tells a caller which one has
+    /// exported names are given (#3096). Of names that differ in the underscores at their end alone, which a frontend
+    /// puts there to tell its functions apart, the shortest is the one of the source; where else none is called so, nothing tells a caller which one has
     /// the name (<see cref="NameCollision"/>): Go has no overloading. An unexported one takes the
     /// next free name, the initializer of the module, which nothing calls, Go's own.
     /// </summary>
@@ -258,8 +267,9 @@ public static partial class GoEmitter {
       var numbered = new List<(IrFunction Function, string Wanted)>();
       foreach (var group in module.Functions.Where(function => function.IsPublic && !this.IsMethod(function)).GroupBy(function => GoNaming.Function(function.Name, true), StringComparer.Ordinal)) {
         var functions = group.ToList();
-        var first = functions.Find(function => function.Name == group.Key) ?? functions[0];
-        if (functions.Count > 1 && first.Name != group.Key)
+        var plain = functions.MinBy(function => function.Name.Length)!;
+        var first = functions.Find(function => function.Name == group.Key) ?? plain;
+        if (functions.Count > 1 && first.Name != group.Key && functions.Exists(function => function.Name.TrimEnd('_') != plain.Name.TrimEnd('_')))
           this.Refuse(NameCollisionDescriptor, $"functions '{first.Name}' and '{functions[1].Name}' collide as '{group.Key}'");
 
         numbered.AddRange(functions.Where(function => function != first).Select(function => (function, group.Key)));
@@ -357,8 +367,8 @@ public static partial class GoEmitter {
         case var _ when IsMap(type):
           return this.MapTypeOf(type);
         case { IsFunction: true, Signature: { } signature }:
-          return new GoFuncType([.. signature.Parameters.Select(parameter => new GoField([], this.TypeOf(parameter)))],
-            signature.Result == IrType.Void ? [] : [new GoField([], this.TypeOf(signature.Result))]);
+          return new GoFuncType([.. signature.Parameters.Select((_, index) => new GoField([], this.TypeOf(this.ParameterType(type, index))))],
+            signature.Result == IrType.Void ? [] : [new GoField([], this.TypeOf(this.ResultType(type)))]);
         case { IsOptional: true, Underlying: { } held } when IsOptionalReference(type):
           return this.OptionalTypeOf(held);
         case { IsStruct: true, Declaration: { } declaration } when this._types.TryGetValue(declaration, out var name):
@@ -370,6 +380,10 @@ public static partial class GoEmitter {
           return new GoIdent("error");
         case { IsObject: true } when IrHostFiles.IsFile(type):
           return this.FileType(type);
+        case { IsObject: true } when type == IrHostDigests.DigestType:
+          return Member("hash", "Hash");
+        case { IsObject: true } when IsXml(type):
+          return this.XmlType(type);
         case { IsObject: true, Declaration: { } declaration } when IsClass(declaration) && this._types.TryGetValue(declaration, out var name):
           return new GoStar(new GoIdent(name));
         case { InterfaceType: { } contract }:
